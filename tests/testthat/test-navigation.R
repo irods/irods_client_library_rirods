@@ -179,3 +179,123 @@ with_mock_dir("list-metadata-3", {
 },
 simplify = FALSE
 )
+
+test_that("ils(stat = TRUE) and lpath_exists() work on large collections", {
+  entries <- paste0(def_path, "/item_", sprintf("%02d", 1:20))
+
+  mock_req_perform <- function(req, ...) {
+    url <- req$url
+    if (grepl("/collections\\?op=list", url)) {
+      body <- list(entries = entries, irods_response = list(status_code = 0L))
+    } else if (grepl("/collections\\?op=stat", url)) {
+      if (grepl("item_01", url)) {
+        body <- list(
+          inheritance_enabled = FALSE,
+          irods_response = list(status_code = 0L),
+          modified_at = "1770302912",
+          permissions = list(),
+          registered = TRUE,
+          type = "collection"
+        )
+      } else if (grepl("item_02", url)) {
+        body <- list(
+          inheritance_enabled = FALSE,
+          irods_response = list(status_code = 0L),
+          modified_at = "1770302912",
+          permissions = list(
+            list(name = "rods", perm = "own", type = "rodsuser", zone = "tempZone"),
+            list(name = "alice", perm = "read", type = "rodsuser", zone = "tempZone")
+          ),
+          registered = TRUE,
+          type = "collection"
+        )
+      } else if (grepl("item_20", url)) {
+        stop("HTTP 400 Bad Request")
+      } else {
+        body <- list(
+          irods_response = list(status_code = -170000L),
+          modified_at = ""
+        )
+      }
+    } else if (grepl("/data-objects\\?op=stat", url)) {
+      body <- list(
+        checksum = "",
+        irods_response = list(status_code = 0L),
+        modified_at = "1770302912",
+        permissions = list(
+          list(name = "rods", perm = "own", type = "rodsuser", zone = "tempZone")
+        ),
+        registered = TRUE,
+        size = 42L,
+        type = "data_object"
+      )
+    } else {
+      stop("Unexpected URL: ", url)
+    }
+    httr2::response(
+      status_code = 200L,
+      headers = list(`Content-Type` = "application/json"),
+      body = charToRaw(jsonlite::toJSON(body, auto_unbox = TRUE))
+    )
+  }
+
+  local_mocked_bindings(req_perform = mock_req_perform, .package = "httr2")
+
+  expect_true(lpath_exists(entries[[20]]))
+
+  out_all <- ils(def_path, stat = TRUE, limit = Inf)
+  df_all <- as.data.frame(out_all)
+  expect_s3_class(out_all, "irods_df")
+  expect_equal(nrow(df_all), 20L)
+  expect_equal(df_all$logical_path, entries)
+  expect_true(is.na(df_all$permissions.name[[1]]))
+  expect_equal(df_all$permissions.name[[2]], "rods, alice")
+  expect_equal(df_all$type[[20]], "data_object")
+
+  out_limited <- ils(def_path, stat = TRUE)
+  expect_equal(nrow(as.data.frame(out_limited)), 15L)
+})
+
+test_that("ils(metadata = TRUE) combines differing collection and data object metadata counts", {
+  entries <- c(paste0(def_path, "/c", 1:8), paste0(def_path, "/d", 1:11))
+  coll_rows <- unname(Map(
+    function(i) c(paste0(def_path, "/c", i), paste0("ca", i), paste0("cv", i), paste0("cu", i)),
+    1:8
+  ))
+  data_rows <- unname(Map(
+    function(i) c(def_path, paste0("d", i), paste0("da", i), paste0("dv", i), paste0("du", i)),
+    1:11
+  ))
+
+  mock_req_perform <- function(req, ...) {
+    url <- req$url
+    if (grepl("/collections\\?op=list", url)) {
+      body <- list(entries = entries, irods_response = list(status_code = 0L))
+    } else if (grepl("COLL_PARENT_NAME", utils::URLdecode(url))) {
+      body <- list(irods_response = list(status_code = 0L), rows = coll_rows)
+    } else if (grepl("META_DATA_ATTR_NAME", utils::URLdecode(url))) {
+      body <- list(irods_response = list(status_code = 0L), rows = data_rows)
+    } else {
+      stop("Unexpected URL: ", url)
+    }
+    httr2::response(
+      status_code = 200L,
+      headers = list(`Content-Type` = "application/json"),
+      body = charToRaw(jsonlite::toJSON(body, auto_unbox = TRUE))
+    )
+  }
+
+  local_mocked_bindings(req_perform = mock_req_perform, .package = "httr2")
+
+  out <- ils(def_path, metadata = TRUE, limit = Inf)
+  df <- as.data.frame(out)
+  expect_s3_class(out, "irods_df")
+  expect_equal(nrow(df), 19L)
+  expect_equal(df[df$logical_path == paste0(def_path, "/c3"), "attribute"], "ca3")
+  expect_equal(df[df$logical_path == paste0(def_path, "/d7"), "attribute"], "da7")
+
+  data_rows <- list()
+  coll_only <- make_ils_metadata(def_path)
+  expect_equal(nrow(coll_only), 8L)
+  expect_equal(coll_only$logical_path, paste0(def_path, "/c", 1:8))
+})

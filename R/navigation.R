@@ -222,7 +222,12 @@ ils <- function(
 
   irods_zone_overview <- data.frame(logical_path = lpaths)
 
-  if (isTRUE(stat)) {
+  if (!isTRUE(metadata)) {
+    irods_zone_overview <-
+      limit_maximum_number_of_rows_catalog(irods_zone_overview, limit)
+  }
+
+  if (isTRUE(stat) && nrow(irods_zone_overview) > 0L) {
     ils_stat_dataframe <- make_ils_stat(irods_zone_overview$logical_path)
     irods_zone_overview <- cbind(irods_zone_overview, ils_stat_dataframe)
   }
@@ -246,39 +251,37 @@ make_ils_stat <- function(lpaths) {
 
 make_ils_metadata <- function(lpath) {
   metadata_collections <-
-    iquery(collection_metadata(lpath, recurse = TRUE))
-  metadata_data_objects <- iquery(data_object_metadata(lpath))
-  if (length(metadata_collections) == 0 && length(metadata_data_objects) == 0) {
+    iquery(collection_metadata(lpath, recurse = TRUE), limit = Inf)
+  metadata_data_objects <-
+    iquery(data_object_metadata(lpath), limit = Inf)
+  has_coll <- NROW(metadata_collections) > 0L
+  has_data <- NROW(metadata_data_objects) > 0L
+  if (!has_coll && !has_data) {
     message("No metadata")
     return(NULL)
-  } else if (length(metadata_data_objects) == 0) {
-    metadata <- metadata_collections
-  } else if (length(metadata_collections) == 0) {
-    metadata <- metadata_data_objects
-  } else {
-    metadata <-
-      rbind_unequal_shaped_dataframes(metadata_collections, metadata_data_objects)
   }
-  data.frame(
-    logical_path = paste0(metadata[["COLL_NAME"]],  ifelse(
-      is.na(metadata[["DATA_NAME"]]), "", paste0("/", metadata[["DATA_NAME"]])
-    )),
-    attribute = ifelse(
-      all(is.na(metadata[["META_COLL_ATTR_NAME"]])) ||
-        all(is.null(metadata[["META_COLL_ATTR_NAME"]])),
-     stats::na.omit(metadata["META_DATA_ATTR_NAME"]),
-     stats::na.omit(metadata["META_COLL_ATTR_NAME"]))[[1]],
-    value = ifelse(
-      all(is.na(metadata[["META_COLL_ATTR_VALUE"]])) ||
-        all(is.null(metadata[["META_COLL_ATTR_VALUE"]])),
-     stats::na.omit(metadata["META_DATA_ATTR_VALUE"]),
-     stats::na.omit(metadata["META_COLL_ATTR_VALUE"]))[[1]],
-    units = ifelse(
-      all(is.na(metadata[["META_COLL_ATTR_UNITS"]])) ||
-        all(is.null(metadata[["META_COLL_ATTR_UNITS"]])),
-     stats::na.omit(metadata["META_DATA_ATTR_UNITS"]),
-     stats::na.omit(metadata["META_COLL_ATTR_UNITS"]))[[1]]
-  )
+  parts <- list()
+  if (has_coll) {
+    parts[[length(parts) + 1L]] <- data.frame(
+      logical_path = metadata_collections[["COLL_NAME"]],
+      attribute = metadata_collections[["META_COLL_ATTR_NAME"]],
+      value = metadata_collections[["META_COLL_ATTR_VALUE"]],
+      units = metadata_collections[["META_COLL_ATTR_UNITS"]]
+    )
+  }
+  if (has_data) {
+    parts[[length(parts) + 1L]] <- data.frame(
+      logical_path = paste0(
+        metadata_data_objects[["COLL_NAME"]],
+        "/",
+        metadata_data_objects[["DATA_NAME"]]
+      ),
+      attribute = metadata_data_objects[["META_DATA_ATTR_NAME"]],
+      value = metadata_data_objects[["META_DATA_ATTR_VALUE"]],
+      units = metadata_data_objects[["META_DATA_ATTR_UNITS"]]
+    )
+  }
+  do.call(rbind, parts)
 }
 
 rbind_unequal_shaped_dataframes <- function(df1, df2) {
@@ -289,10 +292,22 @@ rbind_unequal_shaped_dataframes <- function(df1, df2) {
 
 get_stat <- function(lpath) {
   stat_collection <- try(get_stat_collections(lpath), silent = TRUE)
-  stat_data_object <- try(get_stat_data_objects(lpath), silent = TRUE)
-  if (stat_collection$status_code == -170000L) {
-    return(stat_data_object)
-  } else if (stat_data_object$status_code == -171000L) {
+  if (!inherits(stat_collection, "try-error") &&
+      !is.null(stat_collection$status_code) &&
+      stat_collection$status_code == 0L) {
     return(stat_collection)
   }
+  stat_data_object <- try(get_stat_data_objects(lpath), silent = TRUE)
+  if (!inherits(stat_data_object, "try-error") &&
+      !is.null(stat_data_object$status_code) &&
+      stat_data_object$status_code == 0L) {
+    return(stat_data_object)
+  }
+  if (inherits(stat_collection, "try-error")) {
+    stop(attr(stat_collection, "condition"))
+  }
+  if (inherits(stat_data_object, "try-error")) {
+    stop(attr(stat_data_object, "condition"))
+  }
+  stop("Failed to retrieve stat for [", lpath, "].", call. = FALSE)
 }

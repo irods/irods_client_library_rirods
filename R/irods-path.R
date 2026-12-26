@@ -83,7 +83,7 @@ lpath_exists <- function(lpath, write = FALSE) {
   if (!is_connected_irods()) stop("Not connected to iRODS.", call. = FALSE)
 
   # reference paths
-  all_lpaths <- ils(make_irods_base_path(), recurse = 1) |>
+  all_lpaths <- ils(make_irods_base_path(), recurse = 1, limit = Inf) |>
     as.data.frame() |>
     rbind(make_irods_base_path())
 
@@ -103,13 +103,40 @@ get_stat_data_objects <- function(lpath, verbose = FALSE) {
 }
 
 make_stat <- function(lpath, endpoint, verbose) {
-  lpath <- get_absolute_lpath(lpath)
+  lpath <- get_absolute_lpath(lpath, safely = FALSE)
   args <- list(
     op = "stat",
     lpath = lpath
   )
-  irods_http_call(endpoint, "GET", args, verbose) |>
+  res <- irods_http_call(endpoint, "GET", args, verbose) |>
     httr2::req_perform() |>
-    httr2::resp_body_json() |>
-    as.data.frame()
+    httr2::resp_body_json()
+  if (!is.null(res$permissions)) {
+    res$permissions <- normalize_stat_permissions(res$permissions)
+  }
+  as.data.frame(res)
+}
+
+normalize_stat_permissions <- function(permissions) {
+  perm_fields <- c("name", "perm", "type", "zone")
+  if (length(permissions) == 0L) {
+    empty_perm <- as.list(rep(NA_character_, length(perm_fields)))
+    names(empty_perm) <- perm_fields
+    return(list(empty_perm))
+  }
+  if (length(permissions) == 1L) {
+    return(permissions)
+  }
+  collapsed <- lapply(perm_fields, function(field) {
+    vals <- vapply(
+      permissions,
+      function(p) {
+        if (is.null(p[[field]])) NA_character_ else as.character(p[[field]])
+      },
+      character(1)
+    )
+    paste(vals, collapse = ", ")
+  })
+  names(collapsed) <- perm_fields
+  list(collapsed)
 }
